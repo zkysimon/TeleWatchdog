@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TeleWatchdog · 入群验证</title>
+  <script src="https://telegram.org/js/telegram-web-app.js?64"></script>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><div class="logo" aria-hidden="true">✓</div><span>TELEWATCHDOG</span><span class="platform">TG SERVERLESS</span></header>
+    <section class="card intro">
+      <span class="eyebrow" id="eyebrow">安全入群 · VERIFY TO JOIN</span>
+      <h1 id="title">入群验证</h1>
+      <p id="subtitle">正在连接 Telegram…</p>
+      <div class="steps" id="steps"><span class="active">01 验证</span><span>02 自动批准</span><span>03 入群</span></div>
+    </section>
+    <div id="notice" class="notice" hidden></div>
+    <div id="choices" hidden></div>
+    <section id="verification" class="card" hidden>
+      <div class="section-head"><h2 id="method-title">选择验证方式</h2><span id="countdown"></span></div>
+      <div id="turnstile-section" hidden><p id="turnstile-label">人机验证</p><div id="turnstile"></div></div>
+      <button id="biometric" class="button secondary" type="button" disabled>正在检查生物识别…</button>
+      <p id="biometric-note" class="muted"></p>
+      <button id="demo" class="button secondary" type="button" hidden>演示：完成验证</button>
+    </section>
+    <section id="success" class="card success" hidden>
+      <div class="success-icon" aria-hidden="true">✓</div>
+      <h2 id="success-title">验证通过</h2>
+      <p id="success-detail"></p>
+      <button id="continue" class="button primary" type="button">继续入群 →</button>
+      <button id="confirm-admission" class="button secondary" type="button" hidden>已发送申请，确认入群</button>
+      <p id="grant-expiry" class="muted"></p>
+    </section>
+    <div id="message" role="status" aria-live="polite" hidden></div>
+    <footer>Powered by Telegram Serverless</footer>
+  </main>
+</body>
+</html>

@@ -1,17 +1,29 @@
 {
-  "name": "telegram-join-guard-worker",
+  "name": "telewatchdog",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "check": "wrangler deploy --dry-run"
+    "build": "node scripts/build.mjs",
+    "deploy": "npm run build && node scripts/tgcloud.mjs push",
+    "check": "npm run build && node scripts/check.mjs",
+    "test": "node --experimental-vm-modules --test",
+    "tgcloud": "node scripts/tgcloud.mjs",
+    "status": "node scripts/tgcloud.mjs status",
+    "migrate": "node scripts/tgcloud.mjs migrate --safe",
+    "configure": "node scripts/configure.mjs",
+    "dev:worker": "wrangler dev",
+    "deploy:worker": "wrangler deploy",
+    "check:worker": "wrangler deploy --dry-run"
   },
-  "dependencies": {},
+  "engines": { "node": ">=22.13.0" },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260416.0",
+    "@noble/hashes": "^2.4.0",
+    "@tgcloud/cli": "^0.2.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.8.3",
+    "undici": "^7.30.0",
     "wrangler": "^4.11.1"
   }
 }

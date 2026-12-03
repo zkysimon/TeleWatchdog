@@ -1,5 +1,5 @@
-type RiskLevel = "low" | "high";
-type PendingStatus = "pending" | "approved" | "declined";
+type RiskLevel = "high";
+type PendingStatus = "pending" | "declined";
 type VerificationMethod = "turnstile" | "biometric";
 
 interface Env {
@@ -45,7 +45,7 @@ interface TelegramApiResponse<T> {
 }
 
 interface AiReview {
-  decision: "approve" | "challenge" | "reject";
+  decision: "challenge" | "reject";
 }
 
 interface PendingJoinRecord {
@@ -105,7 +105,12 @@ export default {
       }
 
       if (request.method === "POST" && url.pathname === "/telegram/webhook") {
-        return await handleTelegramWebhook({ env, request });
+        try {
+          return await handleTelegramWebhook({ env, request });
+        } catch (error) {
+          console.error("webhook handler failed", error);
+          return json({ ok: true, error: error instanceof Error ? error.message : "internal_error" });
+        }
       }
 
       if (request.method === "GET" && url.pathname === "/verify") {
@@ -187,19 +192,10 @@ async function handleTelegramWebhook({ env, request }: RequestContext): Promise<
       locale,
     };
 
-    const verifyMessageId = await sendVerificationPrompt(env, request, record);
-    record.verifyMessageId = verifyMessageId;
-    await persistPendingRecord(env, record);
-    console.log("verification challenge sent", {
-      chatId: record.chatId,
-      userId: record.userId,
-      risk: record.riskLevel,
-      hasAvatar: record.hasAvatar,
-      hasBio,
+    return await sendChallengeOrDecline(env, request, record, {
       source: "missing_profile_fields",
+      hasBio,
     });
-
-    return json({ ok: true, decision: "challenge", risk: "high" });
   }
 
   const aiReview = await safelyReviewWithAi(env, {
@@ -230,25 +226,10 @@ async function handleTelegramWebhook({ env, request }: RequestContext): Promise<
       locale,
     };
 
-    const verifyMessageId = await sendVerificationPrompt(env, request, record);
-    record.verifyMessageId = verifyMessageId;
-    await persistPendingRecord(env, record);
-    console.log("verification challenge sent", {
-      chatId: record.chatId,
-      userId: record.userId,
-      risk: record.riskLevel,
-      hasAvatar: record.hasAvatar,
-      hasBio,
+    return await sendChallengeOrDecline(env, request, record, {
       source: "ai_unavailable",
+      hasBio,
     });
-
-    return json({ ok: true, decision: "challenge", risk: "high" });
-  }
-
-  if (aiReview.decision === "approve") {
-    await approveJoinRequest(env, join.chat.id, join.from.id);
-    console.log("join request approved", { chatId: join.chat.id, userId: join.from.id, risk: "low" });
-    return json({ ok: true, decision: "approved" });
   }
 
   if (aiReview.decision === "reject") {
@@ -279,17 +260,9 @@ async function handleTelegramWebhook({ env, request }: RequestContext): Promise<
     locale,
   };
 
-  const verifyMessageId = await sendVerificationPrompt(env, request, record);
-  record.verifyMessageId = verifyMessageId;
-  await persistPendingRecord(env, record);
-  console.log("verification challenge sent", {
-    chatId: record.chatId,
-    userId: record.userId,
-    risk: record.riskLevel,
-    hasAvatar: record.hasAvatar,
+  return await sendChallengeOrDecline(env, request, record, {
+    source: "ai_challenge",
   });
-
-  return json({ ok: true, decision: "challenge", risk });
 }
 
 async function handleVerifyPage({ env, request }: RequestContext): Promise<Response> {
@@ -491,7 +464,7 @@ async function reviewWithAi(
         {
           role: "system",
           content:
-            "You review Telegram join requests for ad-spam risk using display name, bio, and avatar image. Return JSON only, with exactly one field: decision. The value must be exactly approve, challenge, or reject. Return approve for normal genuine users. Return challenge for uncertain users who should complete verification. Return reject only for obvious spam/ad accounts, including promotional avatars, QR codes, scam/crypto/forex/gambling ads, impersonation, or direct marketing profiles.",
+            "You review Telegram join requests for ad-spam risk using display name, bio, and avatar image. Return JSON only, with exactly one field: decision. The value must be exactly challenge or reject. Never return approve. Return reject ONLY when you are confident the account is an obvious spam/ad/marketing/scam account. Clear indicators include: promotional avatar with logos/QR codes/watermarks/text overlays advertising products/services, bio written in advertising/marketing style promoting products/services/channels/groups, impersonation of brands or official accounts, crypto/forex/gambling/scam promotion. Do NOT reject just because the bio contains a link, @username, contact info, or invite link - many genuine users include these. If you are not certain it is an ad/spam account, return challenge.",
         },
         {
           role: "user",
@@ -501,7 +474,7 @@ async function reviewWithAi(
               text: JSON.stringify({
                 display_name: input.displayName,
                 bio: input.bio,
-                task: "Evaluate whether this looks like a real personal profile, an uncertain profile, or obvious spam/ad account. Pay attention to promotional content in the avatar image. Return only JSON like {\"decision\":\"approve\"}, {\"decision\":\"challenge\"}, or {\"decision\":\"reject\"}.",
+                task: "Is this obviously a spam/ad/marketing/scam account? Return reject ONLY if you are confident it is spam/ad. Do not reject just because there is a link or contact info in the bio. If uncertain, return challenge. Return only JSON like {\"decision\":\"challenge\"} or {\"decision\":\"reject\"}.",
               }),
             },
             {
@@ -530,7 +503,7 @@ async function reviewWithAi(
 
   const parsed = parseJsonFromText(text) as Partial<AiReview>;
   return {
-    decision: parsed.decision === "approve" ? "approve" : parsed.decision === "reject" ? "reject" : "challenge",
+    decision: parsed.decision === "reject" ? "reject" : "challenge",
   };
 }
 
@@ -582,6 +555,48 @@ async function sendVerificationPrompt(env: Env, request: Request, record: Pendin
   });
 
   return result.message_id;
+}
+
+async function sendChallengeOrDecline(
+  env: Env,
+  request: Request,
+  record: PendingJoinRecord,
+  meta: { source: string; hasBio?: boolean },
+): Promise<Response> {
+  try {
+    const verifyMessageId = await sendVerificationPrompt(env, request, record);
+    record.verifyMessageId = verifyMessageId;
+    await persistPendingRecord(env, record);
+    console.log("verification challenge sent", {
+      chatId: record.chatId,
+      userId: record.userId,
+      risk: record.riskLevel,
+      hasAvatar: record.hasAvatar,
+      hasBio: meta.hasBio,
+      source: meta.source,
+    });
+
+    return json({ ok: true, decision: "challenge", risk: record.riskLevel });
+  } catch (error) {
+    if (error instanceof HttpError && (
+      error.message.includes("bot can't initiate conversation") ||
+      error.message.includes("bot was blocked by the user") ||
+      error.message.includes("user is deactivated") ||
+      error.message.includes("PEER_ID_INVALID") ||
+      error.message.includes("Forbidden")
+    )) {
+      await rejectOrBanJoinRequest(env, record.chatId, record.userId, "dm_unavailable");
+      console.log("challenge message unavailable; join request rejected", {
+        chatId: record.chatId,
+        userId: record.userId,
+        source: meta.source,
+        reason: error.message,
+      });
+      return json({ ok: true, decision: "rejected" });
+    }
+
+    throw error;
+  }
 }
 
 async function finalizeVerification(env: Env, record: PendingJoinRecord, method: VerificationMethod): Promise<void> {

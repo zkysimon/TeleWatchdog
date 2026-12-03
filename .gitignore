@@ -4,3 +4,7 @@ dist/
 .DS_Store
 *.log
 wrangler.toml
+.tgcloud/
+.env.tgcloud.local
+.dev.vars*
+config.local.json
