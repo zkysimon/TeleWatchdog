@@ -2,6 +2,7 @@ import { api, db } from "sdk";
 import { CHALLENGE_TTL_MS, OPERATION_LEASE_MS, getConfig, randomToken } from "./config.js";
 import { copy, detectLocale } from "./copy.js";
 import { reviewApplicant } from "./ai.js";
+import { displayName, hasObviousAdName } from "./profile.js";
 import { joinKey, saveChallenge, deletePrompt } from "./store.js";
 import { runMaintenance } from "./maintenance.js";
 import { approveRequest } from "./admission.js";
@@ -37,7 +38,7 @@ async function handleIncomingRequest(join, updateId, key) {
     user_id: join.from.id,
     user_chat_id: join.user_chat_id,
     chat_title: join.chat.title || "Telegram",
-    display_name: [join.from.first_name, join.from.last_name].filter(Boolean).join(" "),
+    display_name: displayName(join.from),
     locale: detectLocale(join.from.language_code),
     kind: "join",
     request_date: join.date,
@@ -84,8 +85,14 @@ async function prepareChallenge(record, join) {
   let config;
   let review;
   try {
-    config = await getConfig();
-    review = join.from.is_bot ? { decision: "reject", source: "bot_account" } : await reviewApplicant(join, config);
+    if (join.from.is_bot) {
+      review = { decision: "reject", source: "bot_account" };
+    } else if (hasObviousAdName(record.display_name)) {
+      review = { decision: "reject", source: "name_ad" };
+    } else {
+      config = await getConfig();
+      review = await reviewApplicant(join, config, record.display_name);
+    }
   } catch (error) {
     await db.run(`UPDATE pending_joins SET status='preparing', updated_at=:now
       WHERE token=:token AND status='reviewing' AND updated_at=:owner`, {
@@ -125,7 +132,8 @@ async function prepareChallenge(record, join) {
       console.warn("automatic approval refused; falling back to interactive verification");
     }
   }
-  await deliverChallenge(record, config);
+  const delivery = await deliverChallenge(record, config);
+  if (delivery === "expired") return { expired: true };
   return { challenge: true, requestOpen: true };
 }
 
@@ -138,7 +146,7 @@ export async function createDemo(user, chatId) {
     user_id: user.id,
     user_chat_id: chatId,
     chat_title: "TeleWatchdog Demo",
-    display_name: [user.first_name, user.last_name].filter(Boolean).join(" "),
+    display_name: displayName(user),
     locale: detectLocale(user.language_code),
     kind: "demo",
     request_date: Math.floor(now / 1000),
@@ -158,9 +166,18 @@ export async function createDemo(user, chatId) {
 async function deliverChallenge(record, config) {
   const text = copy(record.locale);
   const status = record.kind === "demo" ? "preparing" : "reviewing";
-  const current = await db.get("SELECT status, updated_at FROM pending_joins WHERE token=:token", { ":token": record.token });
+  const current = await db.get("SELECT status, updated_at, expires_at FROM pending_joins WHERE token=:token", { ":token": record.token });
   if (!current || current.status !== status || (record.kind === "join" && current.updated_at !== record.updated_at)) return;
   record.updated_at = current.updated_at;
+  if (current.expires_at <= Date.now()) {
+    const expired = await db.run(`UPDATE pending_joins SET status='expired', updated_at=:now
+      WHERE token=:token AND status=:status AND updated_at=:owner`, {
+      ":token": record.token, ":status": status, ":owner": record.updated_at,
+      ":now": Math.max(Date.now(), record.updated_at + 1),
+    });
+    if (expired.rowsAffected) await runMaintenance({ token: record.token, excludeJoinKey: record.join_key });
+    return "expired";
+  }
   let message;
   try {
     message = await api.sendMessage({

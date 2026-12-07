@@ -245,6 +245,10 @@ test("Turnstile checks success, hostname and action; failed verification approve
   });
   await h.challenge.handleJoinRequest(join());
   const { token } = await h.db.get("SELECT token FROM pending_joins");
+  const fetch = h.http.fetch;
+  h.http.fetch = async () => ({ ok: true, json: async () => null });
+  await assert.rejects(h.verify.verifyTurnstile({ token, turnstileToken: "captcha" }, ctx()), /TURNSTILE_FAILED/);
+  h.http.fetch = fetch;
   h.response.success = true;
   h.response.action = "join";
   h.response.hostname = "wrong.example";
@@ -629,12 +633,16 @@ test("a new request invalidates its old challenge before any slow profile review
   await h.challenge.handleJoinRequest(request, 100);
   const { token } = await h.db.get("SELECT token FROM pending_joins");
   await h.db.run("UPDATE pending_joins SET expires_at=1");
+  await enableAiRejection(h);
+  let checkedDuringReview = false;
   h.api.getUserProfilePhotos = async () => {
+    checkedDuringReview = true;
     await admission.declineExpired();
     await assert.rejects(h.verify.verifyBiometric(biometric(token), ctx()), /INVALID_TOKEN/);
     return { total_count: 0, photos: [] };
   };
-  await h.challenge.handleJoinRequest({ ...request, date: request.date + 1 }, 101);
+  await h.challenge.handleJoinRequest({ ...request, date: request.date + 1, bio: "personal bio" }, 101);
+  assert.equal(checkedDuringReview, true);
   assert.equal(named(h, "decline").length, 0, "review must not leave an expired older request exposed to sweepers");
   assert.equal(h.state.joinRequest, "present");
 });
@@ -1078,4 +1086,76 @@ test("bot status reports strict auto-admission without disclosing credentials", 
     assert.ok(!text.includes("test-secret"));
     assert.equal(named(h, "approve").length, 0);
   }
+});
+
+test("Telegram join handler locally declines obvious advertising names before checking profiles or sending a challenge", async (t) => {
+  for (const [first, last] of [
+    ["小陈｜广\u200b告", "招 租"],
+    ["廣告位出租", "請私訊"],
+    ["商务合作", "请联系 @marketing_123"],
+    ["ＤＭ for", "paid promos"],
+    ["Selling", "aged Telegram accounts"],
+  ]) {
+    const h = await harness(); t.after(h.close);
+    const handler = await h.load("tgcloud/handlers/chat_join_request.js");
+    let profileCalls = 0;
+    h.api.getUserProfilePhotos = async () => { profileCalls++; throw new Error("Telegram photos unavailable"); };
+    h.http.fetch = async () => { profileCalls++; throw new Error("AI unavailable"); };
+    const result = await handler.default(join({ from: { ...user, first_name: first, last_name: last } }), { update: { update_id: 103 } });
+    assert.equal(result.rejected, true, first);
+    assert.deepEqual(h.calls.map(([name]) => name), ["decline"]);
+    assert.equal(profileCalls, 0);
+    const row = await h.db.get("SELECT * FROM pending_joins");
+    assert.equal(row.review_source, "name_ad");
+    assert.equal(row.request_closed, 1);
+    assert.equal((await h.db.get("SELECT count(*) AS n FROM rejections")).n, 0, "a local nickname match alone must not count toward a ban");
+  }
+});
+
+test("ambiguous names, job titles, links and anti-ad disclaimers still get verification", async (t) => {
+  for (const name of ["小王｜广告设计", "小赵 商务合作", "Alice @hello_world", "张三 https://example.com", "谢绝广告招商", "No paid promos please", "Report people selling Telegram accounts"]) {
+    const h = await harness(); t.after(h.close);
+    h.api.getUserProfilePhotos = async () => assert.fail("unconfigured AI needs no profile lookup");
+    const result = await h.challenge.handleJoinRequest(join({ from: { ...user, first_name: name } }), 100);
+    assert.equal(result.challenge, true, name);
+    assert.deepEqual(h.calls.map(([method]) => method), ["send"]);
+    assert.equal(h.state.joinRequest, "present");
+  }
+});
+
+test("failed local ad decline is persisted and retried without sending a challenge", async (t) => {
+  const h = await harness(); t.after(h.close);
+  const decline = h.api.declineChatJoinRequest;
+  h.api.declineChatJoinRequest = async () => { throw new Error("temporary Telegram failure"); };
+  const request = join({ from: { ...user, first_name: "广告位出租" } });
+  await h.challenge.handleJoinRequest(request, 100);
+  const row = await h.db.get("SELECT * FROM pending_joins");
+  assert.equal(row.review_source, "name_ad");
+  assert.equal(row.status, "failed");
+  assert.equal(row.request_closed, 0);
+  assert.equal(row.cleanup_attempts, 1);
+  assert.equal(named(h, "send").length, 0);
+  h.api.declineChatJoinRequest = decline;
+  h.state.now = row.cleanup_retry_at + 1;
+  const admission = await h.load("tgcloud/lib/admission.js");
+  await admission.declineExpired();
+  assert.equal((await h.db.get("SELECT request_closed FROM pending_joins")).request_closed, 1);
+  assert.equal(named(h, "decline").length, 1);
+  assert.equal(named(h, "send").length, 0);
+});
+
+test("slow review does not send a verification prompt after the deadline", async (t) => {
+  const h = await harness(); t.after(h.close);
+  await enableDecisions(h, decisionAnswers({ risky_profile: 0.5 }));
+  h.state.now = Date.now();
+  const fetch = h.http.fetch;
+  h.http.fetch = async (...args) => {
+    h.state.now += 10 * 60_000 + 1;
+    return await fetch(...args);
+  };
+  const result = await h.challenge.handleJoinRequest(join({ bio: "personal bio" }), 100);
+  assert.equal(result.expired, true);
+  assert.equal(named(h, "send").length + named(h, "approve").length, 0);
+  assert.equal((await h.db.get("SELECT status FROM pending_joins")).status, "expired");
+  assert.equal(named(h, "decline").length, 1);
 });

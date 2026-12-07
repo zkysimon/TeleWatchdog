@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fetch, ProxyAgent, setGlobalDispatcher } from "undici";
-import { runFunction, getFiles } from "../node_modules/@tgcloud/cli/src/api/endpoints.js";
+import { runFunction } from "../node_modules/@tgcloud/cli/src/api/endpoints.js";
 
 const envFile = fileURLToPath(new URL("../.env.tgcloud.local", import.meta.url));
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -20,8 +20,4 @@ export function localSources(dir = "tgcloud", prefix = "") {
 
 export async function runRemote(module, input, ctx, sources = localSources()) {
   return await runFunction(process.env.TGCLOUD_TOKEN, module, sources, input, ctx);
-}
-
-export async function deployedSources() {
-  return await getFiles(process.env.TGCLOUD_TOKEN);
 }

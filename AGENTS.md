@@ -23,16 +23,17 @@ The OpenAI chat path must never auto-admit. Acquire the same versioned approval
 lease from a persisted `reviewing` + `ai_approve` record; retain ambiguous
 approval recovery and never let a stale review approve a newer request.
 
-`confirmAdmission` is a fallback that re-checks membership or re-approves the
-pending request; `HIDE_REQUESTER_MISSING` with no membership means the request is
-gone (`REQUEST_GONE`), never a false admission. Expired pending requests are
+`confirmAdmission` only reconciles existing Telegram membership; it never sends
+an approval. In the normal approval path, `HIDE_REQUESTER_MISSING` without
+membership means the request is gone (`REQUEST_GONE`), never a false admission. Expired pending requests are
 declined opportunistically on bot updates or Mini App activity, with persisted
 retry/backoff and operation leases. No external scheduler/service is allowed.
 Never prune unresolved requests or mark closure after a failed decline. Skip the
 incoming applicant's old record during join-triggered cleanup: Telegram's
 moderation APIs identify requests only by chat + user, not request version.
 Persist the new generation before AI/profile review; reject only while owning
-that generation. AI/bot refusals use the same durable closure queue. Preserve
+that generation. Explicit advertising display names are refused locally before profile/AI calls.
+Local, AI and bot refusals use the same durable closure queue. Preserve
 uncertain approvals after transport/5xx or completion-write errors; expiry
 recovery checks membership first, and never declines if that check fails.
 The visible Mini App also requests a server-side expiry check at its deadline;

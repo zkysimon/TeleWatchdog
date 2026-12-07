@@ -141,7 +141,7 @@ export async function verifyTurnstile(input, ctx) {
     } catch {
       fail("TURNSTILE_FAILED");
     }
-    if (data.success !== true || data.action !== "join" || data.hostname !== config.TURNSTILE_HOSTNAME) fail("TURNSTILE_FAILED");
+    if (data?.success !== true || data.action !== "join" || data.hostname !== config.TURNSTILE_HOSTNAME) fail("TURNSTILE_FAILED");
   });
 }
 
@@ -177,7 +177,7 @@ export async function verifyDemo(input, ctx) {
   });
 }
 
-// Fallback used by the Mini App if the synchronous approval raced a redelivery.
+// Compatibility endpoint: reconcile admission only when membership is confirmed.
 // It must never approve an unverified request: this endpoint is reachable by the
 // applicant themselves, so approving a `pending` record would skip verification.
 export async function confirmAdmission(input, ctx) {

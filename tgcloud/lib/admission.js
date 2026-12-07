@@ -12,7 +12,7 @@ export async function isChatMember(chatId, userId) {
     || (member.status === "restricted" && member.is_member === true);
 }
 
-export async function declineRequest(chatId, userId) {
+async function declineRequest(chatId, userId) {
   try {
     await api.declineChatJoinRequest({ chat_id: chatId, user_id: userId });
     return true;

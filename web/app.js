@@ -9,7 +9,6 @@ let clock;
 let grant;
 let enrollNext = false;
 let serverOffset = 0;
-let admissionCheck = false;
 let expired = false;
 let expiryCheck = false;
 let expiryAttempts = 0;
@@ -22,12 +21,11 @@ const messages = {
     unavailable: "当前设备不支持生物识别", unsupported: "请在支持指纹或面容识别的 Telegram 手机客户端打开。",
     bioNote: "首次使用会保存随机凭据，并要求一次指纹或面容认证。不会读取或上传生物特征。",
     instruction: "完成下方验证后，会自动批准你这一次入群申请。", demo: "演示：完成验证", demoNotice: "独立测试模式：不会批准或拒绝任何真实入群申请。",
-    noTurnstile: "Turnstile 尚未配置。真实申请请使用系统生物识别。", verifyBusy: "正在验证…", verified: "验证通过，正在批准入群", continue: "返回 Telegram", continueDetail: "验证已通过，正在批准你这一次入群申请。通常几秒内完成。",
-    confirmAdmission: "刷新入群状态", checkingAdmission: "正在批准入群…", waitingAdmission: "尚未批准。你的入群申请可能已被管理员处理。请向机器人重新申请加入。", admissionProcessing: "正在批准入群，请稍后重试。",
+    noTurnstile: "Turnstile 尚未配置。真实申请请使用系统生物识别。", verifyBusy: "正在验证…",
     demoDetail: "验证流程测试成功。真实入群时，验证后会直接批准你这—次申请。", demoContinue: "返回 Telegram（演示）", demoClicked: "这是演示，不会批准任何真实申请。",
     admitted: "已批准入群", admittedDetail: "你已通过审核。请返回 Telegram 打开群组。", close: "返回 Telegram",
     empty: "没有待验证记录。请回到机器人发送 /test，或先申请加入受保护的群组。", browser: "请从 Telegram 机器人发来的验证按钮打开此页面。", failed: "验证失败，请重试。", turnstile: "Turnstile 人机验证",
-    expiry: "入群资格剩余", expiredTitle: "验证已超时", expiredClosed: "验证已超时，本次申请已关闭。需要入群时，请重新申请。", expiryWaiting: "验证已超时，正在等待 Telegram 关闭申请。若仍显示待审，请稍后再试或联系群管理员。", setup: "正在准备验证入口，请稍后重新打开。", denied: "生物识别未通过或权限被拒绝。", reenroll: "本机凭据需要重新初始化，请再次点击生物识别按钮。", network: "连接失败，请重试。",
+    expiredTitle: "验证已超时", expiredClosed: "验证已超时，本次申请已关闭。需要入群时，请重新申请。", expiryWaiting: "验证已超时，正在等待 Telegram 关闭申请。若仍显示待审，请稍后再试或联系群管理员。", denied: "生物识别未通过或权限被拒绝。", reenroll: "本机凭据需要重新初始化，请再次点击生物识别按钮。", network: "连接失败，请重试。",
     errors: { INVALID_TOKEN: "链接无效或不属于当前账号。", EXPIRED: "验证已超时，请重新申请入群。", PREPARING: "验证入口正在准备，请稍后重新打开。", IN_PROGRESS: "正在处理验证，请稍后重试。", REQUEST_FAILED: "无法发送验证入口，请重新申请入群。", REQUEST_GONE: "你的入群申请已不存在。请重新申请加入。", VERIFICATION_REQUIRED: "请先完成验证。", TURNSTILE_FAILED: "人机验证失败，请重试。", TURNSTILE_NOT_CONFIGURED: "尚未配置 Turnstile。", DEMO_ONLY: "演示功能不能用于真实入群。", REAL_REQUEST_REQUIRED: "演示模式不处理真实入群。", UNAUTHORIZED: "请从 Telegram 重新打开。", INVALID_BIOMETRIC_TOKEN: "生物识别凭据不匹配，请重新初始化。" },
   },
   en: {
@@ -35,12 +33,11 @@ const messages = {
     unavailable: "Biometrics unavailable", unsupported: "Open in the Telegram mobile app on a device with fingerprint or face recognition.",
     bioNote: "First use saves a random credential and requires fingerprint or face authentication. No biometric data is read or uploaded.",
     instruction: "Complete the verification below and your join request is approved automatically.", demo: "Demo: complete verification", demoNotice: "Standalone demo: no real join request will be approved or declined.",
-    noTurnstile: "Turnstile is not configured. Use biometrics for real join requests.", verifyBusy: "Verifying…", verified: "Verified — approving admission", continue: "Back to Telegram", continueDetail: "Verification passed. Your original join request is being approved now — usually within seconds.",
-    confirmAdmission: "Refresh admission", checkingAdmission: "Approving admission…", waitingAdmission: "Not approved yet. Your join request may already have been handled by an admin. Please request to join again from the bot.", admissionProcessing: "Approval is in progress. Please retry shortly.",
+    noTurnstile: "Turnstile is not configured. Use biometrics for real join requests.", verifyBusy: "Verifying…",
     demoDetail: "The verification flow works. For a real request, verification approves that same join request.", demoContinue: "Back to Telegram (demo)", demoClicked: "This is a demo. No real request is approved.",
     admitted: "Admission approved", admittedDetail: "You passed review. Return to Telegram and open your group.", close: "Back to Telegram",
     empty: "No pending verification. Send /test to the bot, or request to join a protected group first.", browser: "Please open this page using the verification button in Telegram.", failed: "Verification failed. Please retry.", turnstile: "Turnstile verification",
-    expiry: "Admission valid for", expiredTitle: "Verification expired", expiredClosed: "Verification expired and this request is closed. Request to join again when ready.", expiryWaiting: "Verification expired. Waiting for Telegram to close the request. If it still appears pending, try later or contact a group admin.", setup: "Preparing verification. Please reopen shortly.", denied: "Biometric authentication failed or permission was denied.", reenroll: "Your device credential needs initialization. Tap biometrics again.", network: "Connection failed. Please retry.",
+    expiredTitle: "Verification expired", expiredClosed: "Verification expired and this request is closed. Request to join again when ready.", expiryWaiting: "Verification expired. Waiting for Telegram to close the request. If it still appears pending, try later or contact a group admin.", denied: "Biometric authentication failed or permission was denied.", reenroll: "Your device credential needs initialization. Tap biometrics again.", network: "Connection failed. Please retry.",
     errors: { INVALID_TOKEN: "This link is invalid or belongs to another account.", EXPIRED: "Verification expired. Please request to join again.", PREPARING: "Preparing verification. Please reopen shortly.", IN_PROGRESS: "Verification is in progress. Please retry shortly.", REQUEST_FAILED: "Could not send the verification prompt. Please request to join again.", REQUEST_GONE: "Your join request no longer exists. Please request to join again.", VERIFICATION_REQUIRED: "Complete verification first.", TURNSTILE_FAILED: "Human verification failed. Please retry.", TURNSTILE_NOT_CONFIGURED: "Turnstile is not configured.", DEMO_ONLY: "The demo cannot admit real applicants.", REAL_REQUEST_REQUIRED: "The demo cannot confirm real admission.", UNAUTHORIZED: "Please reopen from Telegram.", INVALID_BIOMETRIC_TOKEN: "Biometric credential mismatch. Please initialize it again." },
   },
 };
@@ -92,16 +89,12 @@ function done(result) {
   $("message").hidden = true;
   $("notice").hidden = true;
   $("success").hidden = false;
-  $("subtitle").textContent = result.admitted ? text("admitted") : text("verified");
-  $("success-title").textContent = result.admitted ? text("admitted") : text("verified");
-  $("success-detail").textContent = result.demo ? text("demoDetail") : result.admitted ? text("admittedDetail") : text("continueDetail");
+  $("subtitle").textContent = text("admitted");
+  $("success-title").textContent = text("admitted");
+  $("success-detail").textContent = result.demo ? text("demoDetail") : text("admittedDetail");
   $("continue").textContent = result.demo ? text("demoContinue") : text("close");
   $("steps").children[1].classList.add("active");
-  $("steps").children[2].classList.toggle("active", Boolean(result.admitted));
-  $("confirm-admission").textContent = text("confirmAdmission");
-  $("confirm-admission").hidden = Boolean(result.demo || result.admitted);
-  // Admission is already complete on this screen; a countdown is meaningless.
-  $("grant-expiry").hidden = true;
+  $("steps").children[2].classList.add("active");
   if (tg.MainButton) {
     tg.MainButton.setText(result.demo ? text("demoContinue") : text("close"));
     tg.MainButton.show();
@@ -109,32 +102,15 @@ function done(result) {
 }
 
 function continueToGroup() {
-  if (!grant) return tg.close();
-  if (grant.demo) return show(text("demoClicked"));
-  if (grant.admitted) return tg.close();
-  confirmAdmission();
+  if (grant?.demo) return show(text("demoClicked"));
+  tg.close();
 }
 
-async function confirmAdmission() {
-  if (!grant || grant.demo || grant.admitted || admissionCheck) return;
-  admissionCheck = true;
-  $("confirm-admission").disabled = true;
-  show(text("checkingAdmission"));
-  try {
-    done(await call("confirmAdmission", { token }));
-  } catch (error) {
-    show(errorMessage(error), true);
-  } finally {
-    admissionCheck = false;
-    $("confirm-admission").disabled = false;
-  }
-}
-
-function countdown(expiresAt, target, prefix = "") {
+function countdown(expiresAt, target) {
   clearInterval(clock);
   const tick = () => {
     const seconds = Math.max(0, Math.ceil((expiresAt - Date.now() - serverOffset) / 1000));
-    target.textContent = `${prefix} ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`.trim();
+    target.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
     if (!seconds) checkExpiry();
   };
   tick();
@@ -301,7 +277,6 @@ async function init() {
 $("biometric").addEventListener("click", biometric);
 $("demo").addEventListener("click", () => submit("verifyDemo", {}));
 $("continue").addEventListener("click", continueToGroup);
-$("confirm-admission").addEventListener("click", () => confirmAdmission());
 tg?.MainButton?.onClick(continueToGroup);
 document.addEventListener("visibilitychange", () => {
   if (!grant && (expiryPending || (record && record.expiresAt <= Date.now() + serverOffset))) checkExpiry();

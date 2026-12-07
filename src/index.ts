@@ -96,7 +96,7 @@ interface BiometricCredentialRecord {
 }
 
 export default {
-  async fetch(request, env, ctx): Promise<Response> {
+  async fetch(request, env): Promise<Response> {
     try {
       const url = new URL(request.url);
 
