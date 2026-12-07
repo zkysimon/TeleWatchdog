@@ -25,6 +25,11 @@ export function hasAi(config) {
   return Boolean((!config.AI_PROVIDER || config.AI_PROVIDER === "openai") && config.AI_BASE_URL && config.AI_API_KEY);
 }
 
+export function usesStrictAutoApproval(config) {
+  return config.AI_PROVIDER === "gemini_decisions" && hasAi(config)
+    && [undefined, "strict"].includes(config.AI_AUTO_APPROVE);
+}
+
 export function hasTurnstile(config) {
   return Boolean(config.TURNSTILE_SITE_KEY && config.TURNSTILE_SECRET
     && !/^[123]x0+/.test(config.TURNSTILE_SITE_KEY));

@@ -1,5 +1,5 @@
 import { api, db } from "sdk";
-import { getConfig, hasAi, hasTurnstile } from "../lib/config.js";
+import { getConfig, hasAi, hasTurnstile, usesStrictAutoApproval } from "../lib/config.js";
 import { copy, detectLocale } from "../lib/copy.js";
 import { createDemo } from "../lib/challenge.js";
 import { runMaintenance } from "../lib/maintenance.js";
@@ -16,7 +16,7 @@ export default async function (message) {
     const row = await db.get("SELECT count(*) AS count FROM pending_joins WHERE user_id=:user AND kind='join' AND status='pending' AND expires_at>:now", {
       ":user": message.from.id, ":now": Date.now(),
     });
-    const autoApprove = hasAi(config) && config.AI_PROVIDER === "gemini_decisions" && config.AI_AUTO_APPROVE === "strict";
+    const autoApprove = usesStrictAutoApproval(config);
     reply = text.status(hasAi(config), hasTurnstile(config), row.count, autoApprove);
   }
   await api.sendMessage({ chat_id: message.chat.id, text: reply });

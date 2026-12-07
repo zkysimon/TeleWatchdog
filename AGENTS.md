@@ -14,12 +14,17 @@ link dance, so a client can never get stuck on a cached "request already sent"
 screen. Admission belongs to the verified user plus chat plus expiry; never
 require an identical invite link.
 
-Opt-in `AI_PROVIDER=gemini_decisions` with `AI_AUTO_APPROVE=strict` also permits
-profile-based auto-admission of the original request. This is not proof of
-personhood: require complete avatar + bio, both positive checks at >=0.99 and
-both risk checks at <=0.01, with every confidence >=0.99. Anything uncertain,
-filtered, missing, malformed or unavailable requires interactive verification.
-The OpenAI chat path must never auto-admit. Acquire the same versioned approval
+With AI configured, send every real join request to the provider using only the
+available display name, bio and avatar. No keyword match may decide a request.
+Obvious advertising in any available field can trigger rejection; missing
+fields are not spam evidence and block auto-admission. A partial-profile
+rejection must not count toward an automatic ban. Otherwise use interactive
+verification unless strict Gemini auto-admission qualifies. It defaults on for
+configured Gemini unless explicitly disabled. This is not proof of personhood:
+require name, bio and avatar, both positive checks at >=0.99 and both risk checks
+at <=0.01, with every confidence >=0.99. Anything uncertain, filtered, malformed
+or unavailable requires interactive verification. The OpenAI chat path must
+never auto-admit. Acquire the same versioned approval
 lease from a persisted `reviewing` + `ai_approve` record; retain ambiguous
 approval recovery and never let a stale review approve a newer request.
 
@@ -32,8 +37,7 @@ Never prune unresolved requests or mark closure after a failed decline. Skip the
 incoming applicant's old record during join-triggered cleanup: Telegram's
 moderation APIs identify requests only by chat + user, not request version.
 Persist the new generation before AI/profile review; reject only while owning
-that generation. Explicit advertising display names are refused locally before profile/AI calls.
-Local, AI and bot refusals use the same durable closure queue. Preserve
+that generation. AI refusals use the same durable closure queue as timeouts. Preserve
 uncertain approvals after transport/5xx or completion-write errors; expiry
 recovery checks membership first, and never declines if that check fails.
 The visible Mini App also requests a server-side expiry check at its deadline;

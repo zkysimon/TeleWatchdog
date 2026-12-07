@@ -3,7 +3,7 @@
   "AI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta",
   "AI_API_KEY": "",
   "AI_MODEL": "gemini-decision-1",
-  "AI_AUTO_APPROVE": "off",
+  "AI_AUTO_APPROVE": "strict",
   "TURNSTILE_SITE_KEY": "",
   "TURNSTILE_SECRET": ""
 }

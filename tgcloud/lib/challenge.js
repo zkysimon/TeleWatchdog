@@ -2,10 +2,13 @@ import { api, db } from "sdk";
 import { CHALLENGE_TTL_MS, OPERATION_LEASE_MS, getConfig, randomToken } from "./config.js";
 import { copy, detectLocale } from "./copy.js";
 import { reviewApplicant } from "./ai.js";
-import { displayName, hasObviousAdName } from "./profile.js";
 import { joinKey, saveChallenge, deletePrompt } from "./store.js";
 import { runMaintenance } from "./maintenance.js";
 import { approveRequest } from "./admission.js";
+
+function displayName(user) {
+  return [user.first_name, user.last_name].filter(Boolean).join(" ");
+}
 
 export async function handleJoinRequest(join, updateId = 0) {
   if (!join?.chat?.id || !join?.from?.id || !Number.isFinite(join.date)) return { ignored: true };
@@ -85,14 +88,8 @@ async function prepareChallenge(record, join) {
   let config;
   let review;
   try {
-    if (join.from.is_bot) {
-      review = { decision: "reject", source: "bot_account" };
-    } else if (hasObviousAdName(record.display_name)) {
-      review = { decision: "reject", source: "name_ad" };
-    } else {
-      config = await getConfig();
-      review = await reviewApplicant(join, config, record.display_name);
-    }
+    config = await getConfig();
+    review = await reviewApplicant(join, config, record.display_name);
   } catch (error) {
     await db.run(`UPDATE pending_joins SET status='preparing', updated_at=:now
       WHERE token=:token AND status='reviewing' AND updated_at=:owner`, {

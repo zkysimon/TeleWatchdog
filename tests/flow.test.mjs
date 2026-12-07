@@ -633,12 +633,12 @@ test("a new request invalidates its old challenge before any slow profile review
   await h.challenge.handleJoinRequest(request, 100);
   const { token } = await h.db.get("SELECT token FROM pending_joins");
   await h.db.run("UPDATE pending_joins SET expires_at=1");
-  await enableAiRejection(h);
+  await enableDecisions(h);
   let checkedDuringReview = false;
   h.api.getUserProfilePhotos = async () => {
-    checkedDuringReview = true;
     await admission.declineExpired();
     await assert.rejects(h.verify.verifyBiometric(biometric(token), ctx()), /INVALID_TOKEN/);
+    checkedDuringReview = true;
     return { total_count: 0, photos: [] };
   };
   await h.challenge.handleJoinRequest({ ...request, date: request.date + 1, bio: "personal bio" }, 101);
@@ -652,7 +652,7 @@ async function enableAiRejection(h) {
     ":value": JSON.stringify({ BOT_ID: 123, AI_BASE_URL: "https://ai.example/v1", AI_API_KEY: "secret" }),
   });
   h.api.getUserProfilePhotos = async () => ({ total_count: 1, photos: [[{ width: 320, file_id: "photo" }]] });
-  h.api.getFileContent = async () => new Uint8Array([1]);
+  h.api.getFileContent = async () => Uint8Array.from([255, 216, 255]);
   h.http.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: '{"decision":"reject"}' } }] }) });
 }
 
@@ -681,7 +681,15 @@ test("a slow AI rejection cannot decline a newer request", async (t) => {
   const reviewing = new Promise((resolve) => { started = resolve; });
   const wait = new Promise((resolve) => { resume = resolve; });
   const fetch = h.http.fetch;
-  h.http.fetch = async (...args) => { started(); await wait; return fetch(...args); };
+  h.http.fetch = async (...args) => {
+    const request = JSON.parse(args[1].body);
+    if (JSON.parse(request.messages[1].content[0].text).bio === null) {
+      return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: '{"decision":"challenge"}' } }] }) };
+    }
+    started();
+    await wait;
+    return fetch(...args);
+  };
   const request = join({ bio: "spam" });
   const older = h.challenge.handleJoinRequest(request, 100);
   await reviewing;
@@ -799,7 +807,8 @@ test("concurrent duplicate deliveries do not send duplicate verification prompts
 
 test("rejection accounting distinguishes genuine requests in the same second", async (t) => {
   const h = await harness(); t.after(h.close);
-  const request = join({ from: { ...user, is_bot: true } });
+  await enableAiRejection(h);
+  const request = join({ bio: "advertising in bio" });
   for (let i = 1; i <= 5; i += 1) {
     h.state.joinRequest = "present";
     await h.challenge.handleJoinRequest(request, i);
@@ -944,13 +953,20 @@ test("uncertain Gemini decisions and disabled auto-admission keep the request op
   }
 });
 
-test("profiles missing either avatar or bio never reach Gemini auto-admission", async (t) => {
-  for (const field of ["avatar", "bio"]) {
+test("incomplete profiles are assessed by Gemini for ads, but cannot auto-admit", async (t) => {
+  for (const field of ["avatar", "bio", "name"]) {
     const h = await harness(); t.after(h.close);
     await enableDecisions(h);
     if (field === "avatar") h.api.getUserProfilePhotos = async () => ({ total_count: 0, photos: [] });
-    await h.challenge.handleJoinRequest(join({ bio: field === "bio" ? "" : "personal bio" }), 100);
-    assert.equal(named(h, "ai").length + named(h, "approve").length, 0);
+    await h.challenge.handleJoinRequest(join({
+      bio: field === "bio" ? "" : "personal bio",
+      from: field === "name" ? { ...user, first_name: "" } : user,
+    }), 100);
+    assert.equal(named(h, "ai").length, 1);
+    assert.equal(named(h, "approve").length + named(h, "decline").length, 0);
+    const payload = JSON.parse(named(h, "ai")[0][1].body);
+    assert.deepEqual(Object.keys(payload.questions), ["obvious_spam"]);
+    assert.equal(payload.input.length, field === "avatar" ? 1 : 2);
     assert.equal(named(h, "send").length, 1);
   }
 });
@@ -980,7 +996,13 @@ test("slow Gemini approval cannot approve a newer request or an expired generati
     let started, resume;
     const reviewing = new Promise((resolve) => { started = resolve; });
     const wait = new Promise((resolve) => { resume = resolve; });
-    h.http.fetch = async (...args) => { started(); await wait; return fetch(...args); };
+    h.http.fetch = async (...args) => {
+      if (JSON.parse(JSON.parse(args[1].body).input[0].text).bio !== null) {
+        started();
+        await wait;
+      }
+      return fetch(...args);
+    };
     const request = join({ bio: "personal bio" });
     const older = h.challenge.handleJoinRequest(request, 100);
     await reviewing;
@@ -1088,53 +1110,61 @@ test("bot status reports strict auto-admission without disclosing credentials", 
   }
 });
 
-test("Telegram join handler locally declines obvious advertising names before checking profiles or sending a challenge", async (t) => {
-  for (const [first, last] of [
-    ["小陈｜广\u200b告", "招 租"],
-    ["廣告位出租", "請私訊"],
-    ["商务合作", "请联系 @marketing_123"],
-    ["ＤＭ for", "paid promos"],
-    ["Selling", "aged Telegram accounts"],
-  ]) {
+test("Telegram join handler declines clear AI evidence from any single available field", async (t) => {
+  for (const field of ["name", "bio", "avatar"]) {
     const h = await harness(); t.after(h.close);
+    await enableDecisions(h, { answers: { obvious_spam: { type: "noul", noul: 0.99, confidence: 0.99 } } });
+    if (field !== "avatar") h.api.getUserProfilePhotos = async () => { throw new Error("photo unavailable"); };
     const handler = await h.load("tgcloud/handlers/chat_join_request.js");
-    let profileCalls = 0;
-    h.api.getUserProfilePhotos = async () => { profileCalls++; throw new Error("Telegram photos unavailable"); };
-    h.http.fetch = async () => { profileCalls++; throw new Error("AI unavailable"); };
-    const result = await handler.default(join({ from: { ...user, first_name: first, last_name: last } }), { update: { update_id: 103 } });
-    assert.equal(result.rejected, true, first);
-    assert.deepEqual(h.calls.map(([name]) => name), ["decline"]);
-    assert.equal(profileCalls, 0);
+    const request = join({
+      from: { ...user, first_name: field === "name" ? "广告位出租" : "Alice" },
+      bio: field === "bio" ? "付费广告接单" : null,
+    });
+    const result = await handler.default(request, { update: { update_id: 103 } });
+    assert.equal(result.rejected, true, field);
+    assert.equal(named(h, "ai").length, 1);
+    assert.equal(named(h, "decline").length, 1);
+    assert.equal(named(h, "send").length + named(h, "approve").length, 0);
+    const payload = JSON.parse(named(h, "ai")[0][1].body);
+    assert.deepEqual(Object.keys(payload.questions), ["obvious_spam"]);
+    assert.deepEqual(JSON.parse(payload.input[0].text), {
+      display_name: request.from.first_name, bio: request.bio, avatar_available: field === "avatar",
+    });
+    assert.equal(payload.input[1]?.type, field === "avatar" ? "image" : undefined);
     const row = await h.db.get("SELECT * FROM pending_joins");
-    assert.equal(row.review_source, "name_ad");
+    assert.equal(row.review_source, "ai_partial_reject");
     assert.equal(row.request_closed, 1);
-    assert.equal((await h.db.get("SELECT count(*) AS n FROM rejections")).n, 0, "a local nickname match alone must not count toward a ban");
+    assert.equal((await h.db.get("SELECT count(*) AS n FROM rejections")).n, 0);
   }
 });
 
-test("ambiguous names, job titles, links and anti-ad disclaimers still get verification", async (t) => {
-  for (const name of ["小王｜广告设计", "小赵 商务合作", "Alice @hello_world", "张三 https://example.com", "谢绝广告招商", "No paid promos please", "Report people selling Telegram accounts"]) {
+test("keyword-looking names do not override a non-ad or uncertain AI verdict", async (t) => {
+  for (const [name, confidence] of [["谢绝广告招商", 0.99], ["广告位出租", 0.7], ["DM for paid promos", 0.7]]) {
     const h = await harness(); t.after(h.close);
-    h.api.getUserProfilePhotos = async () => assert.fail("unconfigured AI needs no profile lookup");
+    const ad = { type: "noul", noul: confidence === 0.99 ? 0.01 : 0.99, confidence };
+    await enableDecisions(h, { answers: { obvious_spam: ad } });
+    h.api.getUserProfilePhotos = async () => ({ total_count: 0, photos: [] });
     const result = await h.challenge.handleJoinRequest(join({ from: { ...user, first_name: name } }), 100);
-    assert.equal(result.challenge, true, name);
-    assert.deepEqual(h.calls.map(([method]) => method), ["send"]);
-    assert.equal(h.state.joinRequest, "present");
+    assert.equal(named(h, "ai").length, 1);
+    assert.equal(result.challenge, true);
+    assert.equal(named(h, "send").length, 1);
+    assert.equal(named(h, "decline").length + named(h, "approve").length, 0);
   }
 });
 
-test("failed local ad decline is persisted and retried without sending a challenge", async (t) => {
+test("a failed decline after partial AI review is retried without a verification prompt", async (t) => {
   const h = await harness(); t.after(h.close);
+  await enableAiRejection(h);
+  h.api.getFileContent = async () => { throw new Error("photo unavailable"); };
   const decline = h.api.declineChatJoinRequest;
   h.api.declineChatJoinRequest = async () => { throw new Error("temporary Telegram failure"); };
   const request = join({ from: { ...user, first_name: "广告位出租" } });
   await h.challenge.handleJoinRequest(request, 100);
   const row = await h.db.get("SELECT * FROM pending_joins");
-  assert.equal(row.review_source, "name_ad");
+  assert.equal(row.review_source, "ai_partial_reject");
   assert.equal(row.status, "failed");
   assert.equal(row.request_closed, 0);
   assert.equal(row.cleanup_attempts, 1);
-  assert.equal(named(h, "send").length, 0);
   h.api.declineChatJoinRequest = decline;
   h.state.now = row.cleanup_retry_at + 1;
   const admission = await h.load("tgcloud/lib/admission.js");
@@ -1142,6 +1172,28 @@ test("failed local ad decline is persisted and retried without sending a challen
   assert.equal((await h.db.get("SELECT request_closed FROM pending_joins")).request_closed, 1);
   assert.equal(named(h, "decline").length, 1);
   assert.equal(named(h, "send").length, 0);
+});
+
+test("AI absent falls back to verification without local nickname rules or profile disclosure", async (t) => {
+  const h = await harness(); t.after(h.close);
+  let networkCalls = 0;
+  h.api.getUserProfilePhotos = async () => { networkCalls++; throw new Error("not expected"); };
+  h.http.fetch = async () => { networkCalls++; throw new Error("not expected"); };
+  await h.challenge.handleJoinRequest(join({ from: { ...user, first_name: "广告位出租" } }), 100);
+  assert.equal(networkCalls, 0);
+  assert.deepEqual(h.calls.map(([method]) => method), ["send"]);
+});
+
+test("configured Gemini defaults to strict but never auto-approves a Telegram bot", async (t) => {
+  for (const isBot of [false, true]) {
+    const h = await harness(); t.after(h.close);
+    await enableDecisions(h);
+    await h.db.run("UPDATE settings SET value=json_remove(value, '$.AI_AUTO_APPROVE') WHERE key='runtime'");
+    await h.challenge.handleJoinRequest(join({ from: { ...user, is_bot: isBot }, bio: "personal bio" }), 100);
+    assert.equal(named(h, "ai").length, 1);
+    assert.equal(named(h, "approve").length, isBot ? 0 : 1);
+    assert.equal(named(h, "send").length, isBot ? 1 : 0);
+  }
 });
 
 test("slow review does not send a verification prompt after the deadline", async (t) => {
