@@ -24,16 +24,26 @@ async function declineRequest(chatId, userId) {
 
 async function recordRejection(record) {
   const now = Date.now();
-  await db.run(`INSERT INTO rejections(event_id, chat_id, user_id, created_at)
+  const inserted = await db.run(`INSERT INTO rejections(event_id, chat_id, user_id, created_at)
     VALUES (:event, :chat, :user, :now) ON CONFLICT(event_id) DO NOTHING`, {
     ":event": `${record.chat_id}:${record.user_id}:${record.request_date}:${record.update_id}`,
     ":chat": record.chat_id, ":user": record.user_id, ":now": now,
   });
+  if (!inserted.rowsAffected) return;
   const row = await db.get("SELECT count(*) AS count FROM rejections WHERE chat_id=:chat AND user_id=:user AND created_at>:since", {
     ":chat": record.chat_id, ":user": record.user_id, ":since": now - REJECTION_WINDOW_MS,
   });
   if (row.count >= REJECTION_BAN_THRESHOLD) {
-    try { await api.banChatMember({ chat_id: record.chat_id, user_id: record.user_id }); } catch {}
+    // A closed request has no safe ban-retry lease. Never replay its decline or
+    // ban a possibly admitted user later. The next counted refusal checks again.
+    try {
+      await api.banChatMember({ chat_id: record.chat_id, user_id: record.user_id });
+    } catch (error) {
+      console.warn("threshold ban not confirmed", {
+        chatId: record.chat_id, userId: record.user_id, count: row.count,
+        code: Number(error?.code) || null, retryAfter: Number(error?.parameters?.retry_after) || null,
+      });
+    }
   }
   console.log("join rejected", { chatId: record.chat_id, userId: record.user_id, source: record.review_source, count: row.count });
 }
@@ -126,14 +136,16 @@ export async function declineExpired(limit = 10, now = Date.now(), { excludeJoin
     if (Date.now() >= deadline) break;
     // Check the selected version again while acquiring the lease. A newer
     // challenge, verification, or another sweeper must win over this snapshot.
+    // Pending prompt retries and closure retries never overlap.
+    if (row.status === "pending") row.cleanup_attempts = 0;
     const reconciling = ["approving", "reconciling"].includes(row.status);
     const status = reconciling ? "reconciling" : "declining";
     const owner = Math.max(Date.now(), now, row.updated_at + 1);
     const lock = await db.run(`UPDATE pending_joins SET status=:lease, updated_at=:now,
-      cleanup_attempts=cleanup_attempts+1
+      cleanup_attempts=:attempt
       WHERE token=:token AND status=:status AND updated_at=:updated AND cleanup_retry_at=:retry AND request_closed=:closed`, {
       ":token": row.token, ":status": row.status, ":updated": row.updated_at,
-      ":retry": row.cleanup_retry_at, ":now": owner, ":closed": row.request_closed, ":lease": status,
+      ":attempt": row.cleanup_attempts + 1, ":retry": row.cleanup_retry_at, ":now": owner, ":closed": row.request_closed, ":lease": status,
     });
     if (!lock.rowsAffected) continue;
     let admitted = false;

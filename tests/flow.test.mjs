@@ -60,7 +60,7 @@ async function harness() {
   const fetch = (...args) => http.fetch(...args);
   fetch.body = { form: (input) => input };
   const context = createContext({
-    console: { log() {}, warn() {}, error() {} }, TextEncoder, TextDecoder,
+    console: { log() {}, warn(...args) { (state.warnings ??= []).push(args); }, error() {} }, TextEncoder, TextDecoder,
     Date: class extends Date { static now() { return state.now ?? Date.now(); } },
   });
   const sdk = new SyntheticModule(["db", "api", "EndpointError", "fetch"], function () {
@@ -780,7 +780,7 @@ test("successful prompt delivery with failed database recording does not reject 
   const run = h.db.run;
   let failed = false;
   h.db.run = async (sql, params) => {
-    if (!failed && sql.includes("SET status='pending', verify_message_id")) {
+    if (!failed && sql.includes("verify_message_id=:message") && params[":next"] === "pending") {
       failed = true;
       throw new Error("database recording unavailable");
     }
@@ -1210,4 +1210,153 @@ test("slow review does not send a verification prompt after the deadline", async
   assert.equal(named(h, "send").length + named(h, "approve").length, 0);
   assert.equal((await h.db.get("SELECT status FROM pending_joins")).status, "expired");
   assert.equal(named(h, "decline").length, 1);
+});
+
+test("429 retries on activity only after retry_after, preserving the original prompt", async (t) => {
+  const h = await harness(); t.after(h.close);
+  const handler = await h.load("tgcloud/handlers/chat_join_request.js");
+  const wake = await h.load("tgcloud/handlers/channel_post.js");
+  h.state.now = Date.now();
+  const send = h.api.sendMessage;
+  let original;
+  h.api.sendMessage = async (input) => {
+    original = input;
+    throw { code: 429, parameters: { retry_after: 63 } };
+  };
+  const result = await handler.default(join(), { update: { update_id: 10 } });
+  assert.equal(result.delivery, "retry_pending");
+  assert.equal(result.challenge, undefined);
+  const row = await h.db.get("SELECT * FROM pending_joins");
+  assert.equal(row.cleanup_retry_at, h.state.now + 63000);
+  h.api.sendMessage = send;
+  h.state.now += 57000;
+  await wake.default({});
+  assert.equal(named(h, "send").length, 0);
+  h.state.now += 6000;
+  await Promise.all([wake.default({}), wake.default({})]);
+  assert.equal(named(h, "send").length, 1);
+  assert.deepEqual(named(h, "send")[0][1], original);
+  const after = await h.db.get("SELECT * FROM pending_joins");
+  assert.ok(after.verify_message_id);
+  assert.equal(after.cleanup_attempts, 0);
+  assert.equal(after.expires_at, row.expires_at);
+  assert.equal(named(h, "decline").length, 0);
+});
+
+test("ambiguous delivery remains verifiable and successful verification cancels retries", async (t) => {
+  const h = await harness(); t.after(h.close);
+  h.state.now = Date.now();
+  const send = h.api.sendMessage;
+  h.api.sendMessage = async () => { throw new Error("response lost"); };
+  const result = await h.challenge.handleJoinRequest(join());
+  assert.equal(result.delivery, "retry_pending");
+  const row = await h.db.get("SELECT * FROM pending_joins");
+  h.api.sendMessage = send;
+  assert.equal((await h.verify.verifyBiometric(biometric(row.token), ctx())).admitted, true);
+  h.state.now += 90000;
+  await (await h.load("tgcloud/handlers/channel_post.js")).default({});
+  assert.equal(named(h, "send").length + named(h, "decline").length, 0);
+});
+
+test("unconfirmed DM stops after three attempts and closes only on verification expiry", async (t) => {
+  const h = await harness(); t.after(h.close);
+  h.state.now = Date.now();
+  let attempts = 0;
+  h.api.sendMessage = async () => {
+    if (++attempts === 1) return {};
+    throw { code: 503 };
+  };
+  const wake = await h.load("tgcloud/handlers/channel_post.js");
+  await h.challenge.handleJoinRequest(join());
+  for (const delta of [15000, 30000, 60000]) {
+    h.state.now += delta;
+    await wake.default({});
+  }
+  assert.equal(attempts, 3);
+  assert.equal(named(h, "decline").length, 0);
+  h.state.now += 600000;
+  await wake.default({});
+  assert.equal(named(h, "decline").length, 1);
+  assert.equal((await h.db.get("SELECT count(*) AS count FROM rejections")).count, 0);
+});
+
+test("five-minute DM deadline runs from Telegram request date, not local processing", async (t) => {
+  for (const age of [300, 290, 270]) {
+    const h = await harness(); t.after(h.close);
+    const date = join().date;
+    h.state.now = (date + age) * 1000;
+    let attempts = 0;
+    h.api.sendMessage = async () => { attempts++; throw { code: 429, parameters: { retry_after: 20 } }; };
+    const result = await h.challenge.handleJoinRequest(join({ date }));
+    assert.equal(result.delivery, age === 300 ? "contact_window_closed" : age === 290 ? "unconfirmed" : "retry_pending");
+    h.state.now += 30000;
+    await (await h.load("tgcloud/handlers/channel_post.js")).default({});
+    assert.equal(attempts, age === 300 ? 0 : 1);
+    assert.equal(named(h, "decline").length, 0);
+  }
+});
+
+test("permanent refusal reports queued closure, never a sent challenge", async (t) => {
+  const h = await harness(); t.after(h.close);
+  h.api.sendMessage = async () => { throw { code: 403 }; };
+  const result = await h.challenge.handleJoinRequest(join());
+  assert.equal(result.delivery, "failed");
+  assert.equal(result.challenge, undefined);
+  assert.equal(result.requestOpen, undefined);
+  assert.equal(named(h, "decline").length, 1);
+});
+
+test("threshold ban failure is logged without replaying or recounting the decline", async (t) => {
+  const h = await harness(); t.after(h.close);
+  await enableAiRejection(h);
+  const request = join({ bio: "advertising in bio" });
+  let bans = 0;
+  h.api.banChatMember = async () => { bans++; throw { code: 403, description: "sensitive detail" }; };
+  for (const id of [1, 2, 3, 4, 5, 5]) {
+    h.state.joinRequest = "present";
+    await h.challenge.handleJoinRequest(request, id);
+  }
+  const warning = h.state.warnings.find(([msg]) => msg === "threshold ban not confirmed");
+  assert.equal(warning[1].code, 403);
+  assert.ok(!JSON.stringify(warning).includes("sensitive detail"));
+  assert.equal(bans, 1);
+  assert.equal(named(h, "decline").length, 5);
+  assert.equal((await h.db.get("SELECT count(*) AS count FROM rejections")).count, 5);
+  assert.equal((await h.db.get("SELECT request_closed FROM pending_joins")).request_closed, 1);
+});
+
+test("a replaced generation cannot record a late retry or close the new request", async (t) => {
+  const h = await harness(); t.after(h.close);
+  h.state.now = Date.now();
+  const request = join();
+  const send = h.api.sendMessage;
+  h.api.sendMessage = async () => { throw new Error("response lost"); };
+  await h.challenge.handleJoinRequest(request, 1);
+  h.state.now += 16000;
+  h.api.sendMessage = async () => {
+    h.api.sendMessage = send;
+    await h.challenge.handleJoinRequest({ ...request, date: request.date + 16 }, 2);
+    return { message_id: 900 };
+  };
+  await (await h.load("tgcloud/handlers/channel_post.js")).default({});
+  const current = await h.db.get("SELECT * FROM pending_joins");
+  assert.equal(current.update_id, 2);
+  assert.equal(current.status, "pending");
+  assert.equal(current.verify_message_id, 1);
+  assert.equal(named(h, "delete")[0][1].message_id, 900);
+  assert.equal(named(h, "decline").length, 0);
+});
+
+test("a refusal on retry does not invalidate an earlier unconfirmed prompt", async (t) => {
+  const h = await harness(); t.after(h.close);
+  h.state.now = Date.now();
+  h.api.sendMessage = async () => { throw new Error("response lost"); };
+  await h.challenge.handleJoinRequest(join(), 1);
+  h.state.now += 16000;
+  h.api.sendMessage = async () => { throw { code: 403 }; };
+  await (await h.load("tgcloud/handlers/channel_post.js")).default({});
+  const row = await h.db.get("SELECT * FROM pending_joins");
+  assert.equal(row.cleanup_retry_at, 0);
+  assert.equal((await h.verify.verifyBiometric(biometric(row.token), ctx())).admitted, true);
+  assert.equal(named(h, "decline").length, 0);
 });

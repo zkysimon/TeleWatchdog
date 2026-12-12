@@ -1,6 +1,7 @@
 import { db } from "sdk";
 import { OPERATION_LEASE_MS } from "./config.js";
 import { declineExpired } from "./admission.js";
+import { retryPrompts } from "./prompt.js";
 import { pruneExpired } from "./store.js";
 
 // These are opportunities, not timers. A quiet bot cannot wake itself up.
@@ -17,6 +18,11 @@ export async function runMaintenance({ limit = 10, token = "", excludeJoinKey = 
     });
     if (!lock.rowsAffected) return;
     try {
+      try {
+        await retryPrompts(Math.min(limit, 3), excludeJoinKey);
+      } catch {
+        console.warn("prompt retries deferred");
+      }
       await declineExpired(limit, Date.now(), { excludeJoinKey });
       await pruneExpired();
     } finally {

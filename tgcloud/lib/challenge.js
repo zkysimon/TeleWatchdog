@@ -1,8 +1,9 @@
-import { api, db } from "sdk";
+import { db } from "sdk";
 import { CHALLENGE_TTL_MS, OPERATION_LEASE_MS, getConfig, randomToken } from "./config.js";
-import { copy, detectLocale } from "./copy.js";
+import { detectLocale } from "./copy.js";
 import { reviewApplicant } from "./ai.js";
 import { joinKey, saveChallenge, deletePrompt } from "./store.js";
+import { deliverChallenge } from "./prompt.js";
 import { runMaintenance } from "./maintenance.js";
 import { approveRequest } from "./admission.js";
 
@@ -130,8 +131,13 @@ async function prepareChallenge(record, join) {
     }
   }
   const delivery = await deliverChallenge(record, config);
-  if (delivery === "expired") return { expired: true };
-  return { challenge: true, requestOpen: true };
+  if (delivery === "sent") return { challenge: true, requestOpen: true };
+  if (delivery === "superseded") return { duplicate: true };
+  if (delivery === "failed" || delivery === "expired") {
+    await runMaintenance({ token: record.token, excludeJoinKey: record.join_key });
+    return delivery === "expired" ? { expired: true } : { delivery, closureQueued: true };
+  }
+  return { delivery, requestOpen: true };
 }
 
 export async function createDemo(user, chatId) {
@@ -156,63 +162,6 @@ export async function createDemo(user, chatId) {
   const old = await db.get("SELECT * FROM pending_joins WHERE join_key=:key", { ":key": record.join_key });
   if (!await saveChallenge(record)) throw new Error("Demo cleanup is busy; retry delivery");
   if (old) await deletePrompt(old);
-  await deliverChallenge(record, await getConfig());
-  return { sent: true };
-}
-
-async function deliverChallenge(record, config) {
-  const text = copy(record.locale);
-  const status = record.kind === "demo" ? "preparing" : "reviewing";
-  const current = await db.get("SELECT status, updated_at, expires_at FROM pending_joins WHERE token=:token", { ":token": record.token });
-  if (!current || current.status !== status || (record.kind === "join" && current.updated_at !== record.updated_at)) return;
-  record.updated_at = current.updated_at;
-  if (current.expires_at <= Date.now()) {
-    const expired = await db.run(`UPDATE pending_joins SET status='expired', updated_at=:now
-      WHERE token=:token AND status=:status AND updated_at=:owner`, {
-      ":token": record.token, ":status": status, ":owner": record.updated_at,
-      ":now": Math.max(Date.now(), record.updated_at + 1),
-    });
-    if (expired.rowsAffected) await runMaintenance({ token: record.token, excludeJoinKey: record.join_key });
-    return "expired";
-  }
-  let message;
-  try {
-    message = await api.sendMessage({
-      chat_id: record.user_chat_id,
-      text: record.kind === "demo" ? text.test : text.prompt(record.chat_title),
-      reply_markup: { inline_keyboard: [[{
-        text: text.open,
-        web_app: { url: `${config.MINI_APP_ORIGIN}/?token=${record.token}` },
-      }]] },
-    });
-  } catch (error) {
-    // Persist the failed delivery before attempting closure. If Telegram is
-    // unavailable too, maintenance retains and retries the unresolved request.
-    await db.run("UPDATE pending_joins SET status='failed', updated_at=:now WHERE token=:token AND status=:status AND updated_at=:owner", {
-      ":token": record.token, ":now": Math.max(Date.now(), record.updated_at + 1), ":status": status, ":owner": record.updated_at,
-    });
-    await runMaintenance({ token: record.token, excludeJoinKey: record.join_key });
-    if (record.kind === "demo") throw error;
-    console.warn("verification prompt unavailable; request closure queued", { chatId: record.chat_id, userId: record.user_id });
-    return;
-  }
-  // Save prompt + state atomically. A failed database write is not a failed DM;
-  // never decline a legitimate applicant just because recording delivery failed.
-  try {
-    const saved = await db.run(`UPDATE pending_joins SET status='pending', verify_message_id=:message, updated_at=:now
-      WHERE token=:token AND status=:status AND updated_at=:owner`, {
-      ":token": record.token, ":message": message.message_id, ":status": status,
-      ":owner": record.updated_at, ":now": Math.max(Date.now(), record.updated_at + 1),
-    });
-    if (!saved.rowsAffected) await deletePrompt({ ...record, verify_message_id: message.message_id });
-  } catch (error) {
-    await deletePrompt({ ...record, verify_message_id: message.message_id });
-    await db.run(`UPDATE pending_joins SET status='preparing', updated_at=:now
-      WHERE token=:token AND status=:status AND updated_at=:owner`, {
-      ":token": record.token, ":status": status, ":owner": record.updated_at,
-      ":now": Math.max(Date.now(), record.updated_at + 1),
-    });
-    throw error;
-  }
-  console.log("verification ready; original request kept open", { chatId: record.chat_id, userId: record.user_id, kind: record.kind });
+  const delivery = await deliverChallenge(record, await getConfig());
+  return { sent: delivery === "sent" };
 }
