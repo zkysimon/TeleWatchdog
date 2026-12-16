@@ -100,6 +100,11 @@ async function loadProfileAvatar(userId) {
   return null;
 }
 
+// The lower threshold is only for the current join request. Keep the old
+// threshold for repeated-spam accounting, separate from auto-approval.
+const SPAM_DECLINE_MIN = 0.95;
+const SPAM_ESCALATION_MIN = 0.99;
+
 async function reviewWithDecisions(config, profile, avatar, { spamOnly, autoApprove }) {
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
     method: "POST",
@@ -114,8 +119,7 @@ async function reviewWithDecisions(config, profile, avatar, { spamOnly, autoAppr
     }),
   });
   if (!response.ok) throw new Error(`ai_http_${response.status}`);
-  const decision = parseGeminiDecision(await response.json(), autoApprove, spamOnly);
-  return reviewResult(decision, spamOnly);
+  return evaluateGeminiDecision(await response.json(), autoApprove, spamOnly);
 }
 
 function reviewResult(decision, partialProfile) {
@@ -124,20 +128,34 @@ function reviewResult(decision, partialProfile) {
 }
 
 export function parseGeminiDecision(result, autoApprove = false, spamOnly = false) {
+  return evaluateGeminiDecision(result, autoApprove, spamOnly).decision;
+}
+
+function evaluateGeminiDecision(result, autoApprove, spamOnly) {
   const answers = result?.answers;
   // Partial, filtered, out-of-range or malformed responses are never actionable.
-  if (!(spamOnly ? ["obvious_spam"] : Object.keys(DECISION_QUESTIONS)).every((key) => {
+  const keys = spamOnly ? ["obvious_spam"] : Object.keys(DECISION_QUESTIONS);
+  if (!keys.every((key) => {
     const answer = answers?.[key];
-    return answer?.type === "noul" && Number.isFinite(answer.noul) && answer.noul >= 0.01 && answer.noul <= 0.99
+    return answer?.type === "noul" && Number.isFinite(answer.noul) && answer.noul >= 0 && answer.noul <= 1
       && Number.isFinite(answer.confidence) && answer.confidence >= 0 && answer.confidence <= 1;
-  })) return "challenge";
-  if (answers.obvious_spam.noul >= 0.99 && answers.obvious_spam.confidence >= 0.99) return "reject";
-  if (!spamOnly && autoApprove
+  })) return reviewResult("challenge", spamOnly);
+  // For auto-approval and a counted strike, also require the exact legacy
+  // score range. A valid 0/1 can now justify a one-off decline, nothing more.
+  const legacyRange = keys.every((key) => answers[key].noul >= 0.01 && answers[key].noul <= 0.99);
+  const spam = answers.obvious_spam;
+  if (spam.noul >= SPAM_DECLINE_MIN && spam.confidence >= SPAM_DECLINE_MIN) {
+    if (!spamOnly && (!legacyRange || spam.noul < SPAM_ESCALATION_MIN || spam.confidence < SPAM_ESCALATION_MIN)) {
+      return { decision: "reject", source: "ai_marginal_reject" };
+    }
+    return reviewResult("reject", spamOnly);
+  }
+  if (legacyRange && !spamOnly && autoApprove
     && answers.personal_profile.noul >= 0.99 && answers.personal_profile.confidence >= 0.99
     && answers.natural_avatar.noul >= 0.99 && answers.natural_avatar.confidence >= 0.99
     && answers.obvious_spam.noul <= 0.01 && answers.obvious_spam.confidence >= 0.99
-    && answers.risky_profile.noul <= 0.01 && answers.risky_profile.confidence >= 0.99) return "approve";
-  return "challenge";
+    && answers.risky_profile.noul <= 0.01 && answers.risky_profile.confidence >= 0.99) return reviewResult("approve", false);
+  return reviewResult("challenge", spamOnly);
 }
 
 export function parseDecision(responseText) {

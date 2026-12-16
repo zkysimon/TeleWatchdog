@@ -153,6 +153,7 @@ export async function declineExpired(limit = 10, now = Date.now(), { excludeJoin
       if (row.kind === "join" && !row.request_closed) {
         if (reconciling) admitted = await isChatMember(row.chat_id, row.user_id);
         const rejected = !admitted && await declineRequest(row.chat_id, row.user_id);
+        // Partial or marginal AI evidence can close this request, not count toward a ban.
         if (rejected && ["bot_account", "ai_reject"].includes(row.review_source)) await recordRejection(row);
       }
     } catch (error) {
