@@ -16,7 +16,7 @@ if (input.AI_PROVIDER && !["openai", "gemini_decisions"].includes(input.AI_PROVI
 if (input.AI_AUTO_APPROVE && !["off", "strict"].includes(input.AI_AUTO_APPROVE)) throw new Error("AI_AUTO_APPROVE must be off or strict.");
 if (input.AI_AUTO_APPROVE === "strict" && input.AI_PROVIDER !== "gemini_decisions") throw new Error("Strict auto-admission requires gemini_decisions.");
 if (input.AI_PROVIDER === "gemini_decisions") {
-  if (input.AI_MODEL && input.AI_MODEL !== "gemini-decision-1") throw new Error("Gemini Decisions requires gemini-decision-1.");
+  if (input.AI_MODEL && !["gemini-decision-1", "gemini-decision-2"].includes(input.AI_MODEL)) throw new Error("Gemini Decisions requires gemini-decision-1 or gemini-decision-2.");
   if (input.AI_BASE_URL && input.AI_BASE_URL !== "https://generativelanguage.googleapis.com/v1beta") throw new Error("Gemini Decisions uses the official Google endpoint.");
 } else if (Boolean(input.AI_API_KEY) !== Boolean(input.AI_BASE_URL)) {
   throw new Error("AI_BASE_URL and AI_API_KEY must be configured together.");

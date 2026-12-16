@@ -118,6 +118,8 @@ CLI 自动管理 Telegram webhook，不需要手动设置 Bot Token。`npm run t
 
 然后执行 `npm run configure`。配置通过带 CLI 凭据的临时管理函数写入 TG 数据库，管理函数不会作为 Mini App endpoint 部署；配置值不会被打印或发送给前端。
 
+Gemini 可选 `gemini-decision-1`（默认）或 `gemini-decision-2`。已有 Gemini 配置只换模型时，不要用不完整的配置文件覆盖整条记录。先在 AI Studio 确认项目的免费层和配额，运行 `node scripts/decision-model.mjs BOT_USERNAME` 核对当前模型（用户名不带 @），再在命令末尾加 `gemini-decision-2` 切换，或加 `gemini-decision-1` 切回。该命令仅通过 CLI 临时运行，不会部署接口、调用模型或修改其他设置。
+
 - 未配置 AI：所有申请进入验证，不自动放行。仅有职业、联系方式、普通链接、警示语等不算明确广告；缺少任一资料的 AI 拒绝不累计到自动封禁。
 - `AI_PROVIDER: "gemini_decisions"` 直连 Google Decisions API；严格自动批准默认开启，可写为 `AI_AUTO_APPROVE: "strict"`；现有或新的 `"off"` 会关闭。Google AI Studio 免费项目的 API Key 即可使用，不需要开通计费；应用无法通过 Key 判定项目是否启用了计费，请在 AI Studio 确认。
 - 严格自动批准要求头像、昵称和 bio 都存在，并同时满足：个人资料一致且有明确个人信息、自然的非商业真人照片，两项概率和置信度都至少 0.99；明显广告风险和其他可疑风险，两项概率都不高于 0.01 且置信度至少 0.99。链接/联系方式、卡通头像、模板资料或任何模糊情况走验证，不仅因这些情况拒绝。Gemini 判定明显广告时，概率和置信度都达到 0.99 才拒绝。

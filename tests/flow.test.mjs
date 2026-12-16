@@ -1360,3 +1360,44 @@ test("a refusal on retry does not invalidate an earlier unconfirmed prompt", asy
   assert.equal((await h.verify.verifyBiometric(biometric(row.token), ctx())).admitted, true);
   assert.equal(named(h, "decline").length, 0);
 });
+
+test("Decision 2 opt-in preserves settings and uses one request with unchanged admission gates", async (t) => {
+  for (const [answers, action] of [
+    [decisionAnswers(), "approve"],
+    [decisionAnswers({ personal_profile: 0.98 }), "send"],
+    [decisionAnswers({ obvious_spam: 0.99 }), "decline"],
+  ]) {
+    const h = await harness(); t.after(h.close);
+    await enableDecisions(h, answers);
+    const change = (await h.load("scripts/decision-model.remote.js")).default;
+    const read = async () => JSON.parse((await h.db.get("SELECT value FROM settings WHERE key='runtime'")).value);
+    const prior = { ...await read(), AI_MODEL: "gemini-decision-1", TURNSTILE_SITE_KEY: "fixture", TURNSTILE_SECRET: "fixture" };
+    await h.db.run("UPDATE settings SET value=:config", { ":config": JSON.stringify(prior) });
+    const input = { bot: "test_bot", target: "gemini-decision-2" };
+    await assert.rejects(change({ ...input, bot: "another_bot" }));
+    assert.equal((await change({ ...input, target: "status" })).model, prior.AI_MODEL);
+    assert.deepEqual(await read(), prior);
+    assert.equal((await change(input)).changed, true);
+    assert.equal((await change(input)).changed, false);
+    assert.deepEqual(await read(), { ...prior, AI_MODEL: input.target });
+    await h.challenge.handleJoinRequest(join({ bio: "synthetic profile" }), 100);
+    assert.equal(named(h, "ai").length, 1);
+    assert.equal(JSON.parse(named(h, "ai")[0][1].body).model, input.target);
+    assert.equal(named(h, action).length, 1);
+    await change({ ...input, target: prior.AI_MODEL });
+    assert.deepEqual(await read(), prior);
+  }
+});
+
+test("Decision model switch refuses concurrent settings changes", async (t) => {
+  const h = await harness(); t.after(h.close);
+  await enableDecisions(h);
+  const change = (await h.load("scripts/decision-model.remote.js")).default;
+  const run = h.db.run;
+  h.db.run = async (...args) => {
+    await run("UPDATE settings SET value='{}'");
+    return run(...args);
+  };
+  await assert.rejects(change({ bot: "test_bot", target: "gemini-decision-2" }), /Settings changed/);
+  assert.equal((await h.db.get("SELECT value FROM settings")).value, "{}");
+});
