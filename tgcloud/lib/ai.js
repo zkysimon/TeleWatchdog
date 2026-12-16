@@ -104,6 +104,9 @@ async function loadProfileAvatar(userId) {
 // threshold for repeated-spam accounting, separate from auto-approval.
 const SPAM_DECLINE_MIN = 0.95;
 const SPAM_ESCALATION_MIN = 0.99;
+const PERSONAL_EVIDENCE_MIN = 0.98;
+const AUTO_APPROVAL_RISK_MAX = 0.01;
+const AUTO_APPROVAL_RISK_CONFIDENCE_MIN = 0.99;
 
 async function reviewWithDecisions(config, profile, avatar, { spamOnly, autoApprove }) {
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
@@ -140,8 +143,7 @@ function evaluateGeminiDecision(result, autoApprove, spamOnly) {
     return answer?.type === "noul" && Number.isFinite(answer.noul) && answer.noul >= 0 && answer.noul <= 1
       && Number.isFinite(answer.confidence) && answer.confidence >= 0 && answer.confidence <= 1;
   })) return reviewResult("challenge", spamOnly);
-  // For auto-approval and a counted strike, also require the exact legacy
-  // score range. A valid 0/1 can now justify a one-off decline, nothing more.
+  // A counted strike still requires the original score range.
   const legacyRange = keys.every((key) => answers[key].noul >= 0.01 && answers[key].noul <= 0.99);
   const spam = answers.obvious_spam;
   if (spam.noul >= SPAM_DECLINE_MIN && spam.confidence >= SPAM_DECLINE_MIN) {
@@ -150,11 +152,11 @@ function evaluateGeminiDecision(result, autoApprove, spamOnly) {
     }
     return reviewResult("reject", spamOnly);
   }
-  if (legacyRange && !spamOnly && autoApprove
-    && answers.personal_profile.noul >= 0.99 && answers.personal_profile.confidence >= 0.99
-    && answers.natural_avatar.noul >= 0.99 && answers.natural_avatar.confidence >= 0.99
-    && answers.obvious_spam.noul <= 0.01 && answers.obvious_spam.confidence >= 0.99
-    && answers.risky_profile.noul <= 0.01 && answers.risky_profile.confidence >= 0.99) return reviewResult("approve", false);
+  if (!spamOnly && autoApprove
+    && answers.personal_profile.noul >= PERSONAL_EVIDENCE_MIN && answers.personal_profile.confidence >= PERSONAL_EVIDENCE_MIN
+    && answers.natural_avatar.noul >= PERSONAL_EVIDENCE_MIN && answers.natural_avatar.confidence >= PERSONAL_EVIDENCE_MIN
+    && answers.obvious_spam.noul <= AUTO_APPROVAL_RISK_MAX && answers.obvious_spam.confidence >= AUTO_APPROVAL_RISK_CONFIDENCE_MIN
+    && answers.risky_profile.noul <= AUTO_APPROVAL_RISK_MAX && answers.risky_profile.confidence >= AUTO_APPROVAL_RISK_CONFIDENCE_MIN) return reviewResult("approve", false);
   return reviewResult("challenge", spamOnly);
 }
 

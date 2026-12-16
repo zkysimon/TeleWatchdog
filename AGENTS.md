@@ -21,8 +21,8 @@ fields are not spam evidence and block auto-admission. A partial-profile
 rejection must not count toward an automatic ban. Otherwise use interactive
 verification unless strict Gemini auto-admission qualifies. It defaults on for
 configured Gemini unless explicitly disabled. This is not proof of personhood:
-require name, bio and avatar, both positive checks at >=0.99 and both risk checks
-at <=0.01, with every confidence >=0.99. Anything uncertain, filtered, malformed
+require name, bio and avatar, both positive checks with scores and confidence
+>=0.98, and both risk checks with scores <=0.01 and confidence >=0.99. Anything uncertain, filtered, malformed
 or unavailable requires interactive verification. The OpenAI chat path must
 never auto-admit. Acquire the same versioned approval
 lease from a persisted `reviewing` + `ai_approve` record; retain ambiguous
