@@ -104,7 +104,7 @@ async function loadProfileAvatar(userId) {
 // threshold for repeated-spam accounting, separate from auto-approval.
 const SPAM_DECLINE_MIN = 0.95;
 const SPAM_ESCALATION_MIN = 0.99;
-const PERSONAL_EVIDENCE_MIN = 0.98;
+const PERSONAL_EVIDENCE_MIN = 0.95;
 const AUTO_APPROVAL_RISK_MAX = 0.01;
 const AUTO_APPROVAL_RISK_CONFIDENCE_MIN = 0.99;
 
