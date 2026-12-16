@@ -105,8 +105,9 @@ async function loadProfileAvatar(userId) {
 const SPAM_DECLINE_MIN = 0.95;
 const SPAM_ESCALATION_MIN = 0.99;
 const PERSONAL_EVIDENCE_MIN = 0.95;
-const AUTO_APPROVAL_RISK_MAX = 0.01;
-const AUTO_APPROVAL_RISK_CONFIDENCE_MIN = 0.99;
+// For a negative Noul result, complementary confidence is 1 - the risk score.
+const AUTO_APPROVAL_RISK_MAX = 0.05;
+const AUTO_APPROVAL_RISK_CONFIDENCE_MIN = 0.95;
 
 async function reviewWithDecisions(config, profile, avatar, { spamOnly, autoApprove }) {
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
